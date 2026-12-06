@@ -1,0 +1,22 @@
+# Neural Audio Codec (otomatis menginstal descript-audiotools)
+descript-audio-codec>=1.0.0
+torch>=2.2.0,<2.5.0
+torchaudio>=2.2.0,<2.5.0
+numpy>=1.26.0,<2.0.0
+
+# Deterministic Range/Arithmetic Coder
+constriction>=0.3.5
+
+# Modern Cryptography (Argon2id & ChaCha20-Poly1305)
+cryptography>=42.0.0
+
+# Audio I/O & RAM-Only Streaming
+sounddevice>=0.4.6
+soundfile>=0.12.1
+
+# Utilities
+python-dotenv>=1.0.0
+tqdm>=4.66.0
+
+web3>=6.15.0 
+requests>=2.31.0

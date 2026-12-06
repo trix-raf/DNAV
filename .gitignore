@@ -1,0 +1,23 @@
+# Rahasia & Konfigurasi Lokal
+*.env
+*.key
+*.pem
+
+# Seluruh Data Aplikasi, Database, Keystore, & Bobot Model
+app/data/
+*.onnx
+*.pt
+*.pth
+*.safetensors
+*.npy
+*.db
+*.sqlite3
+*.nbin
+
+# Cache & Environment Python
+__pycache__/
+*.py[cod]
+.venv/
+env/
+
+train/dataset/

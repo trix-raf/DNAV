@@ -1,0 +1,173 @@
+```markdown
+# 🎵🔐 Decentralized Neural Audio Vault (DNAV)
+> **Sistem Penyimpanan, Kompresi Kontekstual Berbasis Transformer, Enkripsi Zero-Knowledge, dan Verifikasi Integritas Audio Terdesentralisasi**
+
+---
+
+## 1. Gambaran Besar & Tujuan Sistem
+Sistem ini dirancang untuk menyimpan berbagai jenis audio (**ucapan/*speech*, musik, rekaman lapangan, hingga arsip suara**) dalam ukuran yang sangat padat tanpa mengorbankan kejernihan melodi maupun detail akustik, sekaligus mengamankannya dengan standar kriptografi modern dan verifikasi keaslian berbasis blockchain.
+
+### Prinsip Desain Utama
+1. **Kompresi Kontekstual Lossless di Level Token:** Alih-alih mengompresi gelombang suara mentah secara destruktif, audio diubah menjadi token akustik diskrit (*Neural Audio Codec*), lalu dipadatkan menggunakan **Causal Transformer + Arithmetic Coding**. Proses kompresi dan dekompresi token bersifat **100% deterministik (*bit-exact*)**, sehingga melodi, tempo, dan struktur audio terjaga utuh.
+2. **Keamanan Zero-Knowledge (Client-Side First):** Seluruh proses dekripsi dan rekonstruksi audio hanya terjadi di dalam RAM perangkat pengguna. Data tidak pernah menyentuh jaringan maupun disk dalam kondisi terbuka.
+3. **Anti-Manipulasi & Verifikasi On-Chain:** File biner terenkripsi disimpan secara tersebar (*off-chain* di IPFS/Arweave), sementara *hash* integritas audio asli, versi bobot model AI, dan kepemilikan dicatat permanen di blockchain.
+4. **Zero-Stall Playback (FIFO Streaming):** Memanfaatkan antrean memori **FIFO (*First-In, First-Out*)** dengan *overlap crossfade* untuk menyembunyikan latensi inferensi AI, sehingga pemutaran berjalan mulus tanpa jeda bahkan pada perangkat spesifikasi menengah.
+
+---
+
+## 2. Arsitektur End-to-End (4 Lapisan Modular)
+
+```text
+[Raw Audio 44.1kHz] 
+       │
+       ▼ (Chunking 5s + 11ms Overlap)
+┌──────────────────────────────────────────────────────────┐
+│ LAYER 1: NEURAL COMPRESSION (AI CONTEXTUAL LAYER)        │
+│  1. Frozen DAC Encoder  ──► Token RVQ (9 Codebooks)      │
+│  2. Delay Pattern Shift ──► Parallel Multi-Codebook Step │
+│  3. Causal Transformer  ──► Logits Probabilitas Token    │
+│  4. Fixed-Point uint16  ──► Arithmetic Coder (.nbin)     │
+└──────────────────────────────────────────────────────────┘
+       │
+       ▼ (Bit-Exact Compressed Stream)
+┌──────────────────────────────────────────────────────────┐
+│ LAYER 2: LOCAL CRYPTOGRAPHY (ZERO-KNOWLEDGE SECURITY)    │
+│  • Key Derivation : Argon2id (Password -> 256-bit Key)   │
+│  • Encryption     : ChaCha20-Poly1305 (Per-Chunk Nonce)  │
+│  • Fingerprinting : SHA-256(Raw Audio) & SHA-256(Model)  │
+└──────────────────────────────────────────────────────────┘
+       │
+       ▼ (Encrypted Binary Container)
+┌──────────────────────────────────────────────────────────┐
+│ LAYER 3 & 4: DECENTRALIZED STORAGE & BLOCKCHAIN          │
+│  • Off-Chain : IPFS / Arweave ──► Menghasilkan CID       │
+│  • On-Chain  : Smart Contract (CID + Hashes + Owner)     │
+└──────────────────────────────────────────────────────────┘
+
+```
+
+### Detail Teknis Tiap Komponen
+
+* **Acoustic Tokenizer (Frozen DAC 44.1 kHz):** Mengonversi gelombang suara menjadi 9 tingkat *Residual Vector Quantization* (RVQ) dengan laju ~86 frame/detik (ukuran kosakata 1024 per *codebook*). Bobot DAC dibekukan agar kualitas rekonstruksi musik dan vokal tetap transparan.
+* **Context Predictor (Causal RVQ-Transformer ~55M Parameter):**
+* **Arsitektur:** 8 *Decoder Layers*, `d_model = 768`, 12 *Attention Heads*, **RoPE** (*Rotary Position Embedding*), **SwiGLU**, dan **RMSNorm**.
+* **Delay Pattern Trick:** Menggeser indeks waktu *codebook* ke-$k$ sebanyak $k$ langkah sehingga ke-9 *codebook* diprediksi secara paralel dalam 1 langkah maju (memangkas panjang sekuens 5 detik dari 3.870 menjadi hanya **439 langkah**).
+
+
+* **Anti-Drift Determinism Engine:** Probabilitas `Softmax` dikonversi menjadi tabel frekuensi kumulatif bilangan bulat **16-bit (`uint16`, total = 65536)** sebelum masuk ke *Range/Arithmetic Coder* (`constriction`). Ini menjamin hasil kompresi di GPU dan dekompresi di CPU tidak akan pernah meleset 1 bit pun akibat perbedaan pembulatan *floating-point*.
+* **RAM-Only FIFO Jitter Buffer & Crossfade:**
+* *Producer Thread* mendekripsi dan mendekode *chunk* 5 detik di latar belakang ke dalam `queue.Queue(maxsize=4)` (~3.5 MB RAM).
+* *Consumer Thread* mulai memutar setelah 2 *chunk* (*pre-roll* 10 detik) terisi, melakukan *linear crossfade* 11 ms (512 sampel) antar-sambungan agar melodi mulus, lalu langsung menimpa memori bekas putar dengan nol (`buf.fill(0)`).
+
+
+
+---
+
+## 3. Siklus Hidup Data (Input, Versioning, & Penghapusan)
+
+### A. Alur Input Audio Baru (*Ingest Pipeline*)
+
+Sistem dapat menerima input audio baru apa pun (musik, *speech*, rekaman instrumen, maupun efek suara) tanpa masalah kompatibilitas:
+
+1. **Universal Tokenization:** *Frozen DAC* memecah gelombang audio baru ke dalam 1.024 simbol kosakata RVQ yang sama (tidak pernah terjadi kasus *Out-of-Vocabulary*). Jika genre audio belum pernah dilatih pada Transformer, ukuran `.nbin` hanya sedikit kurang padat, tetapi **dekompresi tetap 100% *bit-exact*** tanpa menurunkan kualitas audio.
+2. **Parallel Forward Encoding:** Seluruh *chunk* 5 detik dari file baru diproses sekaligus oleh *Causal Transformer* (bukan *autoregressive*), lalu dipadatkan via *Arithmetic Coder*.
+3. **Penguncian Versi Model (`Model Registry`):**
+* Setiap bobot model ONNX disimpan berdasarkan *hash*-nya (`models/weights/<sha256_prefix>.onnx`).
+* Saat menginput audio baru setelah *fine-tuning* model versi terbaru (`v2`), sistem menyematkan `modelWeightsHash` versi `v2` ke dalam *header* file dan *Smart Contract*. Arsip lama yang memakai `v1` tidak perlu di-*encode* ulang karena pemutar otomatis memuat bobot sesuai *hash* yang tercatat pada masing-masing file.
+
+
+4. **Enkripsi & Commit:** File dikunci dengan kunci unik **ChaCha20-Poly1305**, diunggah ke IPFS untuk mendapatkan **CID**, lalu dicatat ke *Smart Contract*.
+
+### B. Alur Penghapusan Aman (*Secure Delete & Revocation*)
+
+Karena menggabungkan penyimpanan *off-chain* dan buku besar *on-chain* yang bersifat *immutable*, penghapusan dilakukan melalui **3 lapisan pembersihan berurutan**:
+
+1. **Cryptographic Erasure (Penghancuran Kunci Lokal):**
+* Kunci dekripsi unik milik file tersebut ditimpa dengan angka nol (*zero-fill shredding*) dan dihapus dari *keystore* lokal pengguna. Tanpa kunci ini, file biner terenkripsi di jaringan selamanya berubah menjadi derau acak (*white noise* kriptografis) yang mustahil dibuka kembali.
+
+
+2. **Off-Chain Storage Unpinning:**
+* Klien mengirimkan perintah `ipfs pin rm <CID>` ke node IPFS pribadi/layanan *pinning* dan menjalankan *Garbage Collection* (`ipfs repo gc`) untuk menghapus blok fisik file terenkripsi dari disk.
+
+
+3. **On-Chain Soft Delete (`revokeAudio`):**
+* Klien memanggil fungsi `revokeAudio(recordId)` pada *Smart Contract* (hanya bisa dieksekusi oleh `owner` sah).
+* Fungsi ini menghapus string `ipfsCid` dari *state* aktif kontrak (`delete records[recordId].ipfsCid`) dan mengubah status `isActive = false`, sehingga file langsung hilang dari pustaka aplikasi tanpa membocorkan informasi sensitif di riwayat transaksi publik.
+
+
+
+---
+
+## 4. Pembagian Infrastruktur & Spesifikasi Resource
+
+| Fase Kerja | Perangkat Target | Kebutuhan Resource & Runtime | Tugas Utama |
+| --- | --- | --- | --- |
+| **Pre-Tokenisasi Data** | **HPC CPU Multi-Core** (`nebula`) | Multi-core CPU (`multiprocessing`), RAM 16–32 GB | Mengubah ribuan file WAV/FLAC menjadi array token RVQ `.npy` secara paralel. |
+| **Pelatihan Model** | **HPC GPU 80 GB** / Colab Pro | Python 3.10+, PyTorch 2.2+, `bf16` + *FlashAttention-2* (~35 GB VRAM) | Melatih bobot *Causal Transformer* di atas token RVQ (~4–8 jam per 300 jam data). |
+| **Inferensi Harian** | **Laptop Lokal** (RAM 8 GB / GPU 2 GB MX350 atau CPU) | ONNX Runtime FP32 Deterministik, RAM terpakai < 1.5 GB | Menjalankan *encoding*, enkripsi lokal, dan *FIFO streaming playback* (`RTF < 0.2`). |
+
+---
+
+## 5. Peta Jalan Eksekusi Bertahap (Roadmap)
+
+### Tahap 1: Prototipe Speech & Validasi Bit-Exact (Fondasi)
+
+* **Mengapa mulai dari *Speech*?** Pola transisi fonem ucapan jauh lebih terstruktur dibanding harmoni polifonik musik, sehingga konvergensi model dan pengujian *pipeline* kompresi bisa divalidasi dengan cepat.
+* **Dataset Minimal:** 100–360 jam ucapan bersih (misalnya **LibriSpeech `train-clean-100` / `360**`).
+* **Target Lolos:** *Arithmetic Decoder* merekonstruksi matriks token dengan **0% error** dan laju bit turun ke kisaran **16–24 kbps** (jauh lebih hemat dari FLAC ~700 kbps).
+
+### Tahap 2: Kriptografi Lokal, Determinisme & FIFO Player
+
+* Mengintegrasikan **Argon2id + ChaCha20-Poly1305** beserta *Model Registry* berbasis *hash* bobot.
+* Mengekspor model Transformer ke **ONNX FP32 deterministik** dengan *KV-Cache*.
+* Menguji *encode* di GPU HPC lalu *decode + playback* menggunakan arsitektur **FIFO Jitter Buffer** di laptop lokal tanpa jeda dan tanpa menulis file sementara ke disk.
+
+### Tahap 3: Integrasi Penyimpanan Terdesentralisasi (IPFS & Blockchain)
+
+* Menghubungkan klien lokal ke node **IPFS** untuk mengunggah/menghapus (*unpin*) kontainer biner terenkripsi.
+* Menerapkan *Smart Contract* ringan di jaringan EVM Layer-2 (Polygon/Arbitrum/Base Testnet) untuk menyimpan `AudioVaultRecord` (`ipfsCid`, `rawAudioHash`, `modelWeightsHash`, `owner`, `timestamp`, `isActive`) beserta fungsi `revokeAudio()`.
+
+### Tahap 4: Generalisasi Musik & Audio Umum (Multi-Domain Scaling)
+
+* Melakukan *curriculum fine-tuning* dari *checkpoint* Tahap 1 menggunakan dataset campuran: **50% Musik Multi-Genre (FMA / MTG-Jamendo)**, **30% Speech**, dan **20% General Audio / Ambient (AudioSet)**.
+* Mengaktifkan *overlap crossfade* 11 ms pada pemutar FIFO dan menguji ketahanan kualitas melodi pada berbagai instrumen kompleks.
+
+---
+
+## 6. Struktur Direktori Proyek
+
+```text
+neural-audio-vault/
+├── configs/
+│   └── transformer_55m.yaml        # Konfigurasi dimensi model, delay pattern, & chunking
+├── preprocessing/
+│   └── tokenize_hpc.py             # Skrip paralel HPC CPU untuk ekstraksi token DAC
+├── models/
+│   ├── weights/                    # Registry bobot ONNX berdasarkan SHA-256 prefix
+│   ├── causal_transformer.py       # Causal Transformer dengan RoPE, SwiGLU, & KV-Cache
+│   ├── probability_quantizer.py    # Konversi Softmax ke tabel integer uint16 deterministik
+│   └── arithmetic_coder.py         # Wrapper Range/Arithmetic Coding (constriction)
+├── security/
+│   └── crypto_vault.py             # Argon2id, ChaCha20-Poly1305, Key Shredding, & SHA-256
+├── player/
+│   └── fifo_stream_player.py       # Producer-Consumer FIFO buffer + overlap crossfade
+├── web3_storage/
+│   ├── AudioVault.sol              # Smart contract verifikasi integritas, CID, & revokeAudio
+│   └── decentralized_client.py     # Automasi unggah/unpin IPFS & transaksi Web3
+├── train.py                        # Skrip training GPU 80 GB (bf16 + FlashAttention)
+└── cli_vault.py                    # Antarmuka perintah utama (ingest, play, verify, delete)
+
+```
+
+---
+
+## 7. Target Metrik Keberhasilan (Definition of Done)
+
+1. **Integritas Token:** `100%` kecocokan token antara hasil *encode* dan *decode* lintas arsitektur hardware (GPU $\leftrightarrow$ CPU).
+2. **Kecepatan Pemutaran:** *Real-Time Factor* ($\text{RTF}$) saat dekoding lokal $\le 0.25$ (1 segmen 5 detik selesai didekode dalam waktu $\le 1.25$ detik) dengan pemakaian RAM total di bawah `1.5 GB`.
+3. **Kualitas Audio:** Tidak ada pergeseran *pitch*, tidak ada bunyi klik di perbatasan *chunk* 5 detik, dan kejernihan melodi musik maupun vokal terjaga pada standar 44.1 kHz.
+4. **Keamanan & Siklus Hidup Data:** Verifikasi *hash* otomatis saat pemutaran cocok dengan `rawAudioHash` di *smart contract*, arsip lama tetap kompatibel lintas versi model, dan operasi penghapusan memusnahkan kunci lokal, melakukan *unpin* IPFS, serta menonaktifkan catatan *on-chain*.
+
+```
+
+```

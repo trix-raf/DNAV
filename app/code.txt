@@ -1,0 +1,12 @@
+python convert_to_wav.py "D:\VSCodeProjects\DNAV\app\data\songs\raw" -o "D:\VSCodeProjects\DNAV\app\data\songs\wav"
+
+# 1. Encode & enkripsi file lagu (.wav / .flac)
+python main.py encode "D:\VSCodeProjects\DNAV\app\data\songs\wav\Hindia-Cincin.wav" -o lagu_1.dnav
+
+# 2. Unggah ke IPFS lokal & catat ke SQLite Ledger
+python main.py publish lagu_1.dnav
+
+# 3. Hapus file staging lokal & putar langsung dari IPFS ke RAM
+python main.py delete lagu_1.dnav
+python main.py list
+python main.py stream-ipfs RECORD_ID_LAGU_1
